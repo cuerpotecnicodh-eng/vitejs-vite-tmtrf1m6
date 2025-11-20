@@ -16,9 +16,9 @@ import {
   where,
   doc,
   updateDoc,
-  setDoc,     // Para guardar nombres únicos
-  getDocs,    // Para leer listas completas
-  writeBatch  // Para borrar masivamente
+  setDoc,     
+  getDocs,    
+  writeBatch  
 } from 'firebase/firestore';
 import { 
   Activity, 
@@ -35,7 +35,9 @@ import {
   RefreshCw,
   Trash2,
   Settings,
-  AlertTriangle
+  AlertTriangle,
+  BarChart3, // Icono nuevo para reportes
+  User
 } from 'lucide-react';
 
 // --- CONFIGURACIÓN DE FIREBASE (TUS DATOS REALES) ---
@@ -56,7 +58,7 @@ const db = getFirestore(app);
 
 // Constantes de la App
 const COLLECTION_NAME = 'registros_futbol'; 
-const PLAYERS_COLLECTION = 'plantel_jugadores'; // Nueva colección para la lista de nombres
+const PLAYERS_COLLECTION = 'plantel_jugadores'; 
 const STAFF_PIN = "1010"; 
 
 // --- Utilidades ---
@@ -81,7 +83,7 @@ const formatDate = (date) => {
 
 // --- Componentes ---
 
-// 1. LoginScreen con Autocompletado Inteligente
+// 1. LoginScreen
 const LoginScreen = ({ onLogin, isAuthReady }) => {
   const [name, setName] = useState('');
   const [role, setRole] = useState('player'); 
@@ -89,7 +91,6 @@ const LoginScreen = ({ onLogin, isAuthReady }) => {
   const [error, setError] = useState('');
   const [savedPlayers, setSavedPlayers] = useState([]);
 
-  // Cargar lista de jugadores existentes al iniciar
   useEffect(() => {
     const q = query(collection(db, PLAYERS_COLLECTION), orderBy('name'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -113,11 +114,9 @@ const LoginScreen = ({ onLogin, isAuthReady }) => {
       return;
     }
 
-    // AUTO-GUARDADO: Si es jugador, guardamos su nombre en la lista del plantel
     if (role === 'player') {
       const normalizedName = name.trim();
       try {
-        // Usamos el nombre como ID para evitar duplicados automáticamente
         await setDoc(doc(db, PLAYERS_COLLECTION, normalizedName), { 
           name: normalizedName,
           lastLogin: serverTimestamp()
@@ -148,14 +147,13 @@ const LoginScreen = ({ onLogin, isAuthReady }) => {
               <input
                 type="text"
                 required
-                list="players-list" // Conecta con el datalist de abajo
+                list="players-list" 
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full p-4 bg-slate-700 text-white rounded-xl border border-slate-600 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all"
                 placeholder="Escribe o selecciona de la lista..."
                 autoComplete="off"
               />
-              {/* Lista desplegable automática */}
               <datalist id="players-list">
                 {savedPlayers.map((player) => (
                   <option key={player} value={player} />
@@ -163,7 +161,7 @@ const LoginScreen = ({ onLogin, isAuthReady }) => {
               </datalist>
             </div>
             <p className="text-xs text-slate-500 mt-2">
-              * Si es tu primera vez, escribe tu nombre y se guardará en la lista automáticamente.
+              * Tu nombre se guardará automáticamente en la lista.
             </p>
           </div>
 
@@ -478,14 +476,28 @@ const PlayerDashboard = ({ user, onLogout }) => {
   );
 };
 
-// 3. StaffDashboard con Opciones de Reset
+// 3. StaffDashboard con Reportes Acumulados
 const StaffDashboard = ({ user, onLogout }) => {
   const [checkins, setCheckins] = useState([]);
-  const [filter, setFilter] = useState('today'); 
+  const [filter, setFilter] = useState('today'); // 'today', 'week', 'player'
   const [typeFilter, setTypeFilter] = useState('all'); 
   const [loading, setLoading] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  
+  // Nuevos estados para reporte individual
+  const [selectedPlayer, setSelectedPlayer] = useState('');
+  const [allPlayers, setAllPlayers] = useState([]);
+
+  // Cargar lista de jugadores para el filtro
+  useEffect(() => {
+    const q = query(collection(db, PLAYERS_COLLECTION), orderBy('name'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const players = snapshot.docs.map(doc => doc.data().name);
+      setAllPlayers(players);
+    });
+    return () => unsubscribe();
+  }, []);
 
   useEffect(() => {
     if (!user || !user.uid) return;
@@ -511,25 +523,31 @@ const StaffDashboard = ({ user, onLogout }) => {
     return () => unsubscribe();
   }, [user]);
 
+  // Lógica de filtrado mejorada
   const filteredData = useMemo(() => {
     const now = new Date();
     const todayStr = now.toISOString().split('T')[0];
     let data = checkins;
     
+    // 1. Filtro principal (Hoy, Semana, o Jugador Acumulado)
     if (filter === 'today') {
       data = data.filter(c => c.dateString === todayStr);
-    } else {
+    } else if (filter === 'week') {
       const sevenDaysAgo = new Date();
       sevenDaysAgo.setDate(now.getDate() - 7);
       data = data.filter(c => c.dateObj >= sevenDaysAgo);
+    } else if (filter === 'player' && selectedPlayer) {
+      // Si es filtro por jugador, mostramos TODO su historial
+      data = data.filter(c => c.userName === selectedPlayer);
     }
 
+    // 2. Filtro por tipo de sesión (Pre/Post/Todo)
     if (typeFilter !== 'all') {
       data = data.filter(c => c.type === typeFilter);
     }
 
     return data;
-  }, [checkins, filter, typeFilter]);
+  }, [checkins, filter, typeFilter, selectedPlayer]);
 
   const stats = useMemo(() => {
     if (filteredData.length === 0) return { mental: 0, physical: 0, tactical: 0, count: 0 };
@@ -548,51 +566,33 @@ const StaffDashboard = ({ user, onLogout }) => {
     };
   }, [filteredData]);
 
-  // Borrar Reportes (Reset Temporada/Mes)
+  // ... Funciones de borrado (igual que antes) ...
   const handleResetSeason = async () => {
-    if (!window.confirm("⚠️ PELIGRO: ¿Estás seguro de borrar TODOS los reportes de los jugadores? Esto no se puede deshacer.")) return;
-    
+    if (!window.confirm("⚠️ PELIGRO: ¿Borrar TODOS los reportes?")) return;
     setDeleting(true);
     try {
-      // Nota: Borrar colecciones grandes desde cliente no es recomendado en prod, pero ok para demos
       const q = query(collection(db, COLLECTION_NAME));
       const snapshot = await getDocs(q);
       const batch = writeBatch(db);
-      snapshot.docs.forEach((doc) => {
-        batch.delete(doc.ref);
-      });
+      snapshot.docs.forEach((doc) => batch.delete(doc.ref));
       await batch.commit();
-      alert("Todos los registros han sido borrados.");
+      alert("Registros borrados.");
       setShowSettings(false);
-    } catch (error) {
-      console.error("Error borrando:", error);
-      alert("Hubo un error al intentar borrar.");
-    } finally {
-      setDeleting(false);
-    }
+    } catch (error) { alert("Error borrando."); } finally { setDeleting(false); }
   };
 
-  // Borrar Lista de Jugadores (Reset Equipo)
   const handleResetSquad = async () => {
-    if (!window.confirm("⚠️ ¿Estás seguro de borrar la LISTA DE JUGADORES? Tendrán que escribir sus nombres de nuevo.")) return;
-    
+    if (!window.confirm("⚠️ ¿Borrar la LISTA DE JUGADORES?")) return;
     setDeleting(true);
     try {
       const q = query(collection(db, PLAYERS_COLLECTION));
       const snapshot = await getDocs(q);
       const batch = writeBatch(db);
-      snapshot.docs.forEach((doc) => {
-        batch.delete(doc.ref);
-      });
+      snapshot.docs.forEach((doc) => batch.delete(doc.ref));
       await batch.commit();
-      alert("Lista de plantel borrada.");
+      alert("Plantel borrado.");
       setShowSettings(false);
-    } catch (error) {
-      console.error("Error borrando plantel:", error);
-      alert("Error al borrar el plantel.");
-    } finally {
-      setDeleting(false);
-    }
+    } catch (error) { alert("Error borrando plantel."); } finally { setDeleting(false); }
   };
 
   const StatCard = ({ title, value, icon: Icon, colorClass }) => (
@@ -609,148 +609,107 @@ const StaffDashboard = ({ user, onLogout }) => {
 
   return (
     <div className="min-h-screen bg-slate-900 text-white relative">
-      {/* Modal de Configuración */}
+      {/* Modal Configuración */}
       {showSettings && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
-          <div className="bg-slate-800 p-6 rounded-2xl max-w-sm w-full border border-slate-600 shadow-2xl">
+           <div className="bg-slate-800 p-6 rounded-2xl max-w-sm w-full border border-slate-600 shadow-2xl">
             <h3 className="text-xl font-bold text-white mb-4 flex items-center gap-2">
               <Settings className="text-slate-400" /> Configuración
             </h3>
-            
             <div className="space-y-4">
-              <div className="p-4 bg-red-900/20 border border-red-900/50 rounded-xl">
-                <p className="text-red-200 text-sm mb-3 flex items-start gap-2">
-                  <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-                  Zona de Peligro
-                </p>
-                
-                <button 
-                  onClick={handleResetSeason}
-                  disabled={deleting}
-                  className="w-full py-3 px-4 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold text-sm mb-3 flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                >
-                  <Trash2 size={16} />
-                  {deleting ? 'Borrando...' : 'Borrar Reportes (Reset)'}
-                </button>
-
-                <button 
-                  onClick={handleResetSquad}
-                  disabled={deleting}
-                  className="w-full py-3 px-4 bg-transparent border border-red-500 text-red-400 hover:bg-red-900/30 rounded-lg font-bold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                >
-                  <Users size={16} />
-                  {deleting ? 'Borrando...' : 'Borrar Lista Plantel'}
-                </button>
-              </div>
+              <button onClick={handleResetSeason} disabled={deleting} className="w-full py-3 px-4 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold text-sm mb-3 flex items-center justify-center gap-2 transition-colors disabled:opacity-50">
+                <Trash2 size={16} /> {deleting ? 'Borrando...' : 'Borrar Reportes (Reset)'}
+              </button>
+              <button onClick={handleResetSquad} disabled={deleting} className="w-full py-3 px-4 bg-transparent border border-red-500 text-red-400 hover:bg-red-900/30 rounded-lg font-bold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50">
+                <Users size={16} /> {deleting ? 'Borrando...' : 'Borrar Lista Plantel'}
+              </button>
             </div>
-
-            <button 
-              onClick={() => setShowSettings(false)}
-              className="w-full mt-4 py-3 text-slate-400 hover:text-white font-medium text-sm"
-            >
-              Cancelar
-            </button>
+            <button onClick={() => setShowSettings(false)} className="w-full mt-4 py-3 text-slate-400 hover:text-white font-medium text-sm">Cancelar</button>
           </div>
         </div>
       )}
 
       {/* Navbar */}
       <div className="bg-slate-800 border-b border-slate-700 sticky top-0 z-20">
-        <div className="max-w-6xl mx-auto px-4 py-4 flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <div className="bg-blue-600 p-2 rounded-lg">
-              <Activity size={20} />
+        <div className="max-w-6xl mx-auto px-4 py-4 flex flex-col gap-4 md:flex-row md:justify-between md:items-center">
+          <div className="flex items-center justify-between w-full md:w-auto">
+            <div className="flex items-center gap-3">
+              <div className="bg-blue-600 p-2 rounded-lg"><Activity size={20} /></div>
+              <h1 className="font-bold text-lg hidden sm:block">Cuerpo Técnico DH</h1>
+              <h1 className="font-bold text-lg sm:hidden">CT DH</h1>
             </div>
-            <h1 className="font-bold text-lg hidden sm:block">Cuerpo Técnico DH</h1>
+            <div className="flex items-center gap-2 md:hidden">
+               <button onClick={() => setShowSettings(true)} className="p-2 bg-slate-700 text-slate-400 rounded-lg"><Settings size={20} /></button>
+               <button onClick={onLogout} className="text-slate-400 ml-2"><LogOut size={20} /></button>
+            </div>
           </div>
           
-          <div className="flex items-center gap-2">
-             {/* Botón Configuración */}
-             <button 
-                onClick={() => setShowSettings(true)}
-                className="p-2 bg-slate-700 text-slate-400 hover:text-white rounded-lg transition-colors"
-                title="Configuración"
-              >
-                <Settings size={20} />
-              </button>
+          <div className="flex items-center gap-2 w-full md:w-auto overflow-x-auto pb-2 md:pb-0">
+             <button onClick={() => setShowSettings(true)} className="hidden md:block p-2 bg-slate-700 text-slate-400 hover:text-white rounded-lg transition-colors"><Settings size={20} /></button>
 
-            <div className="flex bg-slate-700 rounded-lg p-1">
-              <button 
-                onClick={() => setFilter('today')}
-                className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${filter === 'today' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'}`}
-              >
-                Hoy
-              </button>
-              <button 
-                onClick={() => setFilter('week')}
-                className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${filter === 'week' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'}`}
-              >
-                Semana
+            <div className="flex bg-slate-700 rounded-lg p-1 shrink-0">
+              <button onClick={() => {setFilter('today'); setSelectedPlayer('');}} className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${filter === 'today' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'}`}>Hoy</button>
+              <button onClick={() => {setFilter('week'); setSelectedPlayer('');}} className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${filter === 'week' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'}`}>Semana</button>
+              <button onClick={() => setFilter('player')} className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all flex items-center gap-1 ${filter === 'player' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'}`}>
+                <BarChart3 size={14} /> Individual
               </button>
             </div>
 
-            <button onClick={onLogout} className="text-slate-400 hover:text-white ml-2">
-              <LogOut size={20} />
-            </button>
+            <button onClick={onLogout} className="hidden md:block text-slate-400 hover:text-white ml-2"><LogOut size={20} /></button>
           </div>
         </div>
+
+        {/* Selector de Jugador (Solo visible si filtro es 'player') */}
+        {filter === 'player' && (
+          <div className="max-w-6xl mx-auto px-4 pb-4 animate-in slide-in-from-top-2">
+            <div className="bg-slate-700/50 p-2 rounded-xl border border-slate-600 flex items-center gap-2">
+              <User size={20} className="text-emerald-400 ml-2" />
+              <select 
+                value={selectedPlayer}
+                onChange={(e) => setSelectedPlayer(e.target.value)}
+                className="bg-transparent text-white w-full outline-none text-sm font-medium"
+              >
+                <option value="" className="bg-slate-800 text-slate-400">Selecciona un jugador para ver su histórico...</option>
+                {allPlayers.map(p => (
+                  <option key={p} value={p} className="bg-slate-800">{p}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
       </div>
 
       <main className="max-w-6xl mx-auto p-4 space-y-6">
-        
-        {/* Controles de Filtro */}
+        {/* Encabezado de Sección */}
         <div className="flex flex-col md:flex-row md:justify-between md:items-end gap-4">
           <div>
-            <h2 className="text-2xl font-bold mb-1">{filter === 'today' ? 'Reporte Diario' : 'Últimos 7 Días'}</h2>
-            <p className="text-slate-400 text-sm">{formatDate(new Date())}</p>
+            <h2 className="text-2xl font-bold mb-1">
+              {filter === 'today' ? 'Reporte Diario' : 
+               filter === 'week' ? 'Últimos 7 Días' : 
+               selectedPlayer ? `Historial de ${selectedPlayer}` : 'Seleccione Jugador'}
+            </h2>
+            <p className="text-slate-400 text-sm">
+              {filter === 'player' && selectedPlayer 
+                ? 'Promedio acumulado histórico' 
+                : formatDate(new Date())}
+            </p>
           </div>
 
+          {/* Filtro Pre/Post */}
           <div className="bg-slate-800 p-1 rounded-lg inline-flex self-start md:self-auto border border-slate-700">
-            {[
-              { id: 'all', label: 'Todos' },
-              { id: 'pre', label: 'Pre-Entreno' },
-              { id: 'post', label: 'Post-Entreno' }
-            ].map(t => (
-              <button
-                key={t.id}
-                onClick={() => setTypeFilter(t.id)}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${
-                  typeFilter === t.id 
-                    ? 'bg-slate-600 text-white shadow-sm' 
-                    : 'text-slate-400 hover:text-white hover:bg-slate-700'
-                }`}
-              >
+            {[{ id: 'all', label: 'Todos' }, { id: 'pre', label: 'Pre' }, { id: 'post', label: 'Post' }].map(t => (
+              <button key={t.id} onClick={() => setTypeFilter(t.id)} className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${typeFilter === t.id ? 'bg-slate-600 text-white shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
                 {t.label}
               </button>
             ))}
           </div>
-
-           <div className="text-right hidden md:block">
-            <span className="text-3xl font-bold text-emerald-400">{stats.count}</span>
-            <p className="text-xs text-slate-500 uppercase font-bold">Registros</p>
-          </div>
         </div>
 
-        {/* KPIs */}
+        {/* KPIs Dinámicos */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <StatCard 
-            title={`Promedio Mental (${typeFilter === 'all' ? 'Global' : typeFilter.toUpperCase()})`}
-            value={stats.mental} 
-            icon={Brain} 
-            colorClass={parseFloat(stats.mental) < 5 ? "bg-red-500 text-red-500" : "bg-purple-500 text-purple-500"} 
-          />
-          <StatCard 
-            title={`Promedio Físico (${typeFilter === 'all' ? 'Global' : typeFilter.toUpperCase()})`}
-            value={stats.physical} 
-            icon={Activity} 
-            colorClass={parseFloat(stats.physical) < 5 ? "bg-red-500 text-red-500" : "bg-orange-500 text-orange-500"} 
-          />
-          <StatCard 
-            title={`Promedio Táctico (${typeFilter === 'all' ? 'Global' : typeFilter.toUpperCase()})`}
-            value={stats.tactical} 
-            icon={Shield} 
-            colorClass="bg-blue-500 text-blue-500" 
-          />
+          <StatCard title="Promedio Mental" value={stats.mental} icon={Brain} colorClass={parseFloat(stats.mental) < 5 ? "bg-red-500 text-red-500" : "bg-purple-500 text-purple-500"} />
+          <StatCard title="Promedio Físico" value={stats.physical} icon={Activity} colorClass={parseFloat(stats.physical) < 5 ? "bg-red-500 text-red-500" : "bg-orange-500 text-orange-500"} />
+          <StatCard title="Promedio Táctico" value={stats.tactical} icon={Shield} colorClass="bg-blue-500 text-blue-500" />
         </div>
 
         {/* Lista de Datos */}
@@ -758,15 +717,17 @@ const StaffDashboard = ({ user, onLogout }) => {
           <div className="p-4 border-b border-slate-700 bg-slate-800/50 flex justify-between items-center">
             <h3 className="font-bold flex items-center gap-2">
               <Users size={18} className="text-slate-400" />
-              Detalle Individual
+              Detalle {filter === 'player' ? 'Histórico' : 'Individual'}
             </h3>
+            <span className="text-xs font-mono text-slate-500 bg-slate-900 px-2 py-1 rounded">{stats.count} Reg.</span>
           </div>
           
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-700/50 text-slate-400 uppercase font-bold text-xs">
                 <tr>
-                  <th className="px-4 py-3">Jugador</th>
+                  {filter !== 'player' && <th className="px-4 py-3">Jugador</th>}
+                  {filter === 'player' && <th className="px-4 py-3">Fecha</th>}
                   <th className="px-4 py-3">Tipo</th>
                   <th className="px-4 py-3 text-center">Men</th>
                   <th className="px-4 py-3 text-center">Fís</th>
@@ -777,39 +738,26 @@ const StaffDashboard = ({ user, onLogout }) => {
               <tbody className="divide-y divide-slate-700">
                 {filteredData.length === 0 ? (
                   <tr>
-                    <td colSpan="6" className="px-4 py-8 text-center text-slate-500">
-                      No hay registros para mostrar con estos filtros.
+                    <td colSpan="7" className="px-4 py-8 text-center text-slate-500">
+                      {filter === 'player' && !selectedPlayer 
+                        ? 'Selecciona un jugador arriba para ver sus datos.' 
+                        : 'No hay registros para mostrar con estos filtros.'}
                     </td>
                   </tr>
                 ) : (
                   filteredData.map((entry) => (
                     <tr key={entry.id} className="hover:bg-slate-700/30 transition-colors">
-                      <td className="px-4 py-3 font-medium text-white">
-                        {entry.userName}
-                      </td>
+                      {filter !== 'player' && <td className="px-4 py-3 font-medium text-white">{entry.userName}</td>}
+                      {filter === 'player' && <td className="px-4 py-3 text-slate-300">{formatDate(entry.dateObj)}</td>}
                       <td className="px-4 py-3">
                         <span className={`px-2 py-1 rounded text-xs font-bold ${entry.type === 'pre' ? 'bg-blue-500/20 text-blue-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
                           {entry.type === 'pre' ? 'PRE' : 'POST'}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-center">
-                        <div className={`inline-flex w-8 h-8 items-center justify-center rounded-full font-bold ${getRatingColor(entry.mental)}`}>
-                          {entry.mental}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <div className={`inline-flex w-8 h-8 items-center justify-center rounded-full font-bold ${getRatingColor(entry.physical)}`}>
-                          {entry.physical}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <div className={`inline-flex w-8 h-8 items-center justify-center rounded-full font-bold ${getRatingColor(entry.tactical)}`}>
-                          {entry.tactical}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right text-slate-400">
-                        {entry.dateObj.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
-                      </td>
+                      <td className="px-4 py-3 text-center"><div className={`inline-flex w-8 h-8 items-center justify-center rounded-full font-bold ${getRatingColor(entry.mental)}`}>{entry.mental}</div></td>
+                      <td className="px-4 py-3 text-center"><div className={`inline-flex w-8 h-8 items-center justify-center rounded-full font-bold ${getRatingColor(entry.physical)}`}>{entry.physical}</div></td>
+                      <td className="px-4 py-3 text-center"><div className={`inline-flex w-8 h-8 items-center justify-center rounded-full font-bold ${getRatingColor(entry.tactical)}`}>{entry.tactical}</div></td>
+                      <td className="px-4 py-3 text-right text-slate-400">{entry.dateObj.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</td>
                     </tr>
                   ))
                 )}
@@ -817,7 +765,6 @@ const StaffDashboard = ({ user, onLogout }) => {
             </table>
           </div>
         </div>
-
       </main>
     </div>
   );
@@ -830,9 +777,8 @@ export default function App() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Versión simplificada de autenticación para la versión pública
     const initAuth = async () => {
-      await signInAnonymously(auth);
+       await signInAnonymously(auth);
     };
     initAuth();
 
